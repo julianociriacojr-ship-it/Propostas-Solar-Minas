@@ -173,6 +173,9 @@ const STATIC = {
   '/vendor/xlsx.full.min.js': ['vendor/xlsx.full.min.js', 'text/javascript; charset=utf-8', 'public, max-age=604800'],
   '/vendor/jszip.min.js': ['vendor/jszip.min.js', 'text/javascript; charset=utf-8', 'public, max-age=604800'],
   '/vendor/docx-preview.min.js': ['vendor/docx-preview.min.js', 'text/javascript; charset=utf-8', 'public, max-age=604800'],
+  // PDF.js (Mozilla): transforma as páginas dos PDFs anexados em imagem para o .docx
+  '/vendor/pdf.min.js': ['vendor/pdf.min.js', 'text/javascript; charset=utf-8', 'public, max-age=604800'],
+  '/vendor/pdf.worker.min.js': ['vendor/pdf.worker.min.js', 'text/javascript; charset=utf-8', 'public, max-age=604800'],
 };
 
 async function handleApi(req, res, url){

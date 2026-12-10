@@ -53,7 +53,7 @@ npm start                              # http://localhost:3000
 
 Sem o servidor, abrir o `index.html` direto (ou `python3 -m http.server 8080`) também funciona, no modo local.
 
-As bibliotecas (SheetJS/xlsx 0.18.5, JSZip 3.10.1, docx-preview 0.4.0) ficam em `vendor/`, sem depender de CDN.
+As bibliotecas (SheetJS/xlsx 0.18.5, JSZip 3.10.1, docx-preview 0.4.0, PDF.js 3.11.174) ficam em `vendor/`, sem depender de CDN.
 
 ## Tela em etapas
 
@@ -68,6 +68,12 @@ A proposta é montada em etapas, uma por vez, com **← Voltar / Próximo →** 
 A barra do topo mostra ✓ nas etapas prontas e ⚠️ no que falta (ex.: produto sem foto). Nenhuma etapa bloqueia: dá para pular e voltar. **⚙️ Configurações** fica à parte, com o que se faz uma vez para a equipe: modelos .docx, planilha do catálogo, banco de imagens e exportar/importar .json.
 
 **Modelos .docx**: ficam salvos no banco do servidor (chaves `modelo` e `modeloManutencao`) e carregam sozinhos para todos. Para trocar, envie o novo em ⚙️ Configurações. Os modelos não ficam no GitHub de propósito (o repositório é público).
+
+## Anexos (propostas de fornecedores)
+
+Na etapa **2 · Valores**, a área **📎 Anexos** recebe PDFs e imagens (JPG/PNG), por exemplo a proposta do fornecedor de um bloco de faturamento direto. Cada anexo tem um título editável e pode mudar de ordem.
+
+No .docx gerado, depois da última página da proposta, entra uma capa **ANEXOS** com a lista e, em seguida, cada anexo começando em página nova com o título **"Anexo I — …"** e todas as páginas dele (PDF convertido em imagem pelo PDF.js, ~190 dpi em A4). Os arquivos ficam no banco do servidor (chave `anexo:{id}`), salvos com a proposta, e são apagados junto quando a proposta é excluída. Limite: 25 MB por arquivo.
 
 ## Custo, MKP e negociação (internos)
 

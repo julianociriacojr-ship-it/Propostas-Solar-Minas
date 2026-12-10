@@ -87,6 +87,11 @@
   .galeria .foto-card.escolher:hover{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);}
   .galeria .foto-card .tag{font-size:10px;color:var(--ok);padding:0 6px 5px;}
   .galeria .foto-card .tag.par{color:#b8860b;}
+  .anexos-box{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:14px;background:#fbfaf8;}
+  .anexo-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-top:6px;background:#fff;flex-wrap:wrap;}
+  .anexo-row .anexo-num{font-weight:bold;color:#D65A1F;white-space:nowrap;}
+  .anexo-row input.anexo-titulo{flex:1;min-width:180px;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:13px;}
+  .anexo-row .anexo-info{font-size:11px;color:var(--sub);white-space:nowrap;}
   .np-foto-preview{max-height:90px;max-width:140px;border:1px solid var(--line);border-radius:6px;margin-top:6px;display:none;}
   button{font-family:inherit;font-size:13px;border:none;border-radius:7px;padding:8px 14px;cursor:pointer;}
   .btn-primary{background:var(--accent);color:#fff;}
@@ -233,6 +238,16 @@
     <div class="nota-box">
       <label>Nota (opcional) — some da tabela se ficar em branco</label>
       <textarea id="fNotaValores" placeholder="Ex: Valores válidos apenas para pagamento à vista."></textarea>
+    </div>
+    <div class="anexos-box">
+      <div style="font-weight:bold;font-size:13px;">📎 Anexos — propostas de fornecedores (faturamento direto)</div>
+      <div class="hint">Saem no fim do documento, depois da última página da proposta: uma capa <b>ANEXOS</b> e, em seguida, cada arquivo com o título <b>"Anexo I — …"</b> e todas as páginas dele. Aceita PDF (todas as páginas) e imagem (JPG/PNG). Ficam salvos junto com esta proposta.</div>
+      <div class="banco-drop" id="anexosDrop" style="margin-top:8px;padding:12px;">
+        <div><b>Arraste os PDFs ou imagens para cá</b></div>
+        <label class="btn-ghost">📎 Escolher arquivos<input type="file" id="anexosInput" multiple accept=".pdf,application/pdf,image/*" style="display:none;"></label>
+      </div>
+      <div id="anexosStatus" class="hint"></div>
+      <div id="anexosLista"></div>
     </div>
   </div>
   </section>
@@ -684,6 +699,7 @@ window.storage = (function(){
 
 let catalogData = [];
 let selectedCodes = [];
+let anexosProposta = []; // anexos da proposta: [{id, titulo, nomeArquivo, tipo:'pdf'|'imagem', paginas, tamanho}] — ver 'Anexos da proposta'
 let templateArrayBufferComercial = null;
 let templateArrayBufferManutencao = null;
 let tipoProposta = 'comercial';
@@ -2766,6 +2782,7 @@ function coletarDadosForm(){
     fNotaValores: document.getElementById('fNotaValores').value,
     selectedCodes,
     pcc: coletarPcc(),
+    anexos: anexosProposta,
     revisaoBaseline,
   };
 }
@@ -2799,6 +2816,8 @@ function aplicarDadosNoFormulario(dados){
     grupo.linhas.forEach(l => addPccRow(mostrarDivisores && !l.bloco ? {...l, bloco: 'Bloco 1'} : l));
   });
   revisaoBaseline = dados.revisaoBaseline || null;
+  anexosProposta = Array.isArray(dados.anexos) ? dados.anexos : [];
+  renderAnexos();
   updateTotal();
 
   // Código que virou apelido ao juntar duplicados aponta pro produto que ficou.
@@ -3258,6 +3277,9 @@ function renderListaClientesFiltrada(termoBusca){
   wrap.querySelectorAll('.excluirClienteBtn').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
       if (!confirm('Excluir esta proposta salva? Não dá pra desfazer.')) return;
+      // os anexos (propostas de fornecedores) desta proposta saem junto
+      const dadosExcluidos = await storageGet('cliente:' + btn.dataset.slug).catch(() => null);
+      for (const a of (dadosExcluidos && dadosExcluidos.anexos) || []) await storageDelete('anexo:' + a.id);
       await storageDelete('cliente:' + btn.dataset.slug);
       let indice = await storageGet('indice_clientes') || [];
       indice = indice.filter(c => c.slug !== btn.dataset.slug);
@@ -3438,6 +3460,8 @@ async function construirBlobProposta(){
   } else {
     xml = preencherValorPorRotuloTabela(xml, 'Prazo de execução dos serviços', document.getElementById('fPrazoExecucao').value);
   }
+
+  xml = await inserirAnexosNoDocumento(zip, xml, {docPrIdRef, relCounterRef, mediaCounterRef});
 
   zip.file('word/document.xml', xml);
 
@@ -3793,6 +3817,223 @@ document.addEventListener('click', e => {
   });
 });
 
+// ---------- Anexos da proposta (propostas de fornecedores, faturamento direto) ----------
+// Cada arquivo fica numa chave própria "anexo:{id}" ({base64, tipo}); a proposta guarda só a lista
+// (anexosProposta) com título e dados leves. Na hora de gerar, os anexos entram no fim do .docx:
+// uma capa "ANEXOS" e, para cada um, "Anexo I — título" + todas as páginas como imagem
+// (PDF via PDF.js, imagem direto).
+const ANEXO_TAMANHO_MAX = 25 * 1024 * 1024;
+
+function romano(n){
+  const t = [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']];
+  let s = '';
+  t.forEach(([v, r]) => { while (n >= v){ s += r; n -= v; } });
+  return s;
+}
+function formatarTamanho(b){
+  return b >= 1024 * 1024 ? (b / 1024 / 1024).toLocaleString('pt-BR', {maximumFractionDigits:1}) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+}
+
+// PDF.js só é carregado quando precisa (upload de PDF ou geração com anexo em PDF).
+let pdfjsPromise = null;
+function carregarPdfJs(){
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (!pdfjsPromise){
+    pdfjsPromise = new Promise((ok, erro) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/pdf.min.js';
+      s.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; ok(window.pdfjsLib); };
+      s.onerror = () => { pdfjsPromise = null; erro(new Error('não consegui carregar o leitor de PDF')); };
+      document.head.appendChild(s);
+    });
+  }
+  return pdfjsPromise;
+}
+
+function renderAnexos(){
+  const wrap = document.getElementById('anexosLista');
+  if (!anexosProposta.length){ wrap.innerHTML = ''; return; }
+  wrap.innerHTML = anexosProposta.map((a, i) => `
+    <div class="anexo-row" data-id="${escapeHtmlLocal(a.id)}">
+      <div class="move-btns">
+        <button class="btn-ghost anexoSobeBtn" type="button" ${i === 0 ? 'disabled' : ''} title="Mover pra cima">▲</button>
+        <button class="btn-ghost anexoDesceBtn" type="button" ${i === anexosProposta.length - 1 ? 'disabled' : ''} title="Mover pra baixo">▼</button>
+      </div>
+      <span class="anexo-num">Anexo ${romano(i + 1)} —</span>
+      <input class="anexo-titulo" value="${escapeHtmlLocal(a.titulo)}" placeholder="Título (ex.: Proposta Rinnai — aquecedores)">
+      <span class="anexo-info">${a.tipo === 'pdf' ? `PDF · ${a.paginas} pág.` : 'Imagem'} · ${formatarTamanho(a.tamanho)}</span>
+      <button class="btn-ghost anexoVerBtn" type="button" title="Abrir o arquivo original">👁 Ver</button>
+      <button class="btn-ghost anexoRemoverBtn" type="button" title="Tirar este anexo da proposta">✕</button>
+    </div>`).join('');
+  wrap.querySelectorAll('.anexo-row').forEach(row => {
+    const id = row.dataset.id;
+    const idx = () => anexosProposta.findIndex(a => a.id === id);
+    row.querySelector('.anexo-titulo').addEventListener('input', e => { anexosProposta[idx()].titulo = e.target.value; agendarSalvamento(); });
+    row.querySelector('.anexoSobeBtn').addEventListener('click', () => moverAnexo(idx(), -1));
+    row.querySelector('.anexoDesceBtn').addEventListener('click', () => moverAnexo(idx(), 1));
+    row.querySelector('.anexoVerBtn').addEventListener('click', async () => {
+      const w = window.open('', '_blank');
+      const reg = await storageGet('anexo:' + id).catch(() => null);
+      if (!reg || !reg.base64){ if (w) w.close(); alert('Não consegui abrir este anexo.'); return; }
+      const url = URL.createObjectURL(base64ParaBlob(reg.base64));
+      if (w) w.location = url; else window.open(url, '_blank');
+    });
+    row.querySelector('.anexoRemoverBtn').addEventListener('click', async () => {
+      const a = anexosProposta[idx()];
+      if (!confirm(`Tirar "${a.titulo || a.nomeArquivo}" dos anexos desta proposta?`)) return;
+      anexosProposta.splice(idx(), 1);
+      await storageDelete('anexo:' + id);
+      renderAnexos();
+      agendarSalvamento();
+    });
+  });
+}
+function moverAnexo(i, dir){
+  const j = i + dir;
+  if (j < 0 || j >= anexosProposta.length) return;
+  [anexosProposta[i], anexosProposta[j]] = [anexosProposta[j], anexosProposta[i]];
+  renderAnexos();
+  agendarSalvamento();
+}
+
+async function adicionarAnexos(arquivos){
+  const status = document.getElementById('anexosStatus');
+  const validos = arquivos.filter(f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) || /^image\//.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name));
+  if (validos.length < arquivos.length) log(`Aviso: ${arquivos.length - validos.length} arquivo(s) ignorado(s) — anexo aceita só PDF ou imagem.`);
+  for (const f of validos){
+    if (f.size > ANEXO_TAMANHO_MAX){ alert(`"${f.name}" tem ${formatarTamanho(f.size)} — o limite por anexo é ${formatarTamanho(ANEXO_TAMANHO_MAX)}.`); continue; }
+    status.textContent = `Anexando "${f.name}"...`;
+    try{
+      const ehPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
+      let paginas = 1;
+      if (ehPdf){
+        const pdfjs = await carregarPdfJs();
+        const doc = await pdfjs.getDocument({data: new Uint8Array(await f.arrayBuffer())}).promise;
+        paginas = doc.numPages;
+        doc.destroy();
+      }
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const tipoMime = ehPdf ? 'application/pdf' : (f.type || 'image/jpeg');
+      const base64 = await fileParaBase64(new Blob([f], {type: tipoMime}));
+      await storageSet('anexo:' + id, {base64, tipo: tipoMime});
+      anexosProposta.push({id, titulo: f.name.replace(/\.[^.]+$/, ''), nomeArquivo: f.name, tipo: ehPdf ? 'pdf' : 'imagem', paginas, tamanho: f.size});
+      renderAnexos();
+      log(`📎 Anexo adicionado: ${f.name}${ehPdf ? ` (${paginas} página(s))` : ''}.`);
+    }catch(err){
+      alert(`Não consegui anexar "${f.name}": ${err.message}. Se for PDF, confira se ele abre normalmente e não tem senha.`);
+    }
+  }
+  status.textContent = '';
+  agendarSalvamento();
+}
+document.getElementById('anexosInput').addEventListener('change', async e => {
+  await adicionarAnexos(Array.from(e.target.files || []));
+  e.target.value = '';
+});
+(function(){
+  const zona = document.getElementById('anexosDrop');
+  ['dragenter', 'dragover'].forEach(ev => zona.addEventListener(ev, e => { e.preventDefault(); zona.classList.add('arrastando'); }));
+  ['dragleave', 'drop'].forEach(ev => zona.addEventListener(ev, () => zona.classList.remove('arrastando')));
+  zona.addEventListener('drop', async e => { e.preventDefault(); adicionarAnexos(await arquivosDoArraste(e.dataTransfer)); });
+})();
+
+// Páginas de um anexo como imagens JPEG ({blob, w, h}), prontas para o .docx.
+async function paginasDoAnexo(a){
+  const reg = await storageGet('anexo:' + a.id);
+  if (!reg || !reg.base64) throw new Error('arquivo não encontrado no banco');
+  const blob = base64ParaBlob(reg.base64);
+  if (a.tipo !== 'pdf'){
+    const { blob: jpg, srcRatio } = await redimensionarImagem(blob, 2000, 0.85);
+    return [{blob: jpg, w: srcRatio, h: 1}];
+  }
+  const pdfjs = await carregarPdfJs();
+  const doc = await pdfjs.getDocument({data: new Uint8Array(await blob.arrayBuffer())}).promise;
+  const paginas = [];
+  try{
+    for (let n = 1; n <= doc.numPages; n++){
+      const pagina = await doc.getPage(n);
+      const base = pagina.getViewport({scale: 1});
+      // ~1600px no lado maior: nítido impresso em A4 (~190 dpi) sem pesar demais o .docx
+      const escala = Math.min(1600 / Math.max(base.width, base.height), 4);
+      const vp = pagina.getViewport({scale: escala});
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await pagina.render({canvasContext: ctx, viewport: vp}).promise;
+      const jpg = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.82));
+      paginas.push({blob: jpg, w: canvas.width, h: canvas.height});
+      pagina.cleanup();
+      await new Promise(r => setTimeout(r, 0));
+    }
+  } finally {
+    doc.destroy();
+  }
+  return paginas;
+}
+
+// Insere capa + anexos no fim do corpo do documento (antes do último sectPr, que é o da seção final).
+async function inserirAnexosNoDocumento(zip, xml, refs){
+  if (!anexosProposta.length) return xml;
+  const posSect = xml.lastIndexOf('<w:sectPr');
+  if (posSect === -1){ log('Aviso: não achei o fim do documento no modelo — anexos não inseridos.'); return xml; }
+  const sect = xml.slice(posSect);
+  const num = (re, padrao) => { const m = re.exec(sect); return m ? parseInt(m[1], 10) : padrao; };
+  const pgW = num(/<w:pgSz[^>]*w:w="(\d+)"/, 11906), pgH = num(/<w:pgSz[^>]*w:h="(\d+)"/, 16838);
+  const mT = num(/<w:pgMar[^>]*w:top="(\d+)"/, 1000), mB = num(/<w:pgMar[^>]*w:bottom="(\d+)"/, 1000);
+  const mL = num(/<w:pgMar[^>]*w:left="(\d+)"/, 1100), mR = num(/<w:pgMar[^>]*w:right="(\d+)"/, 1100);
+  const TW = 635; // EMU por twip
+  const larguraMax = (pgW - mL - mR) * TW;
+  // folga para rodapé e para a linha do parágrafo: a imagem nunca empurra uma página em branco
+  const alturaMax = (pgH - mT - mB - 1000) * TW;
+  const alturaMaxComTitulo = alturaMax - 900 * TW;
+
+  let rels = await zip.file('word/_rels/document.xml.rels').async('string');
+  let ct = await zip.file('[Content_Types].xml').async('string');
+  if (ct.indexOf('Extension="jpg"') === -1) ct = ct.replace('</Types>', '<Default Extension="jpg" ContentType="image/jpeg"/></Types>');
+
+  const runTxt = (texto, cor, tam, negrito) =>
+    `<w:r><w:rPr>${negrito ? '<w:b/><w:bCs/>' : ''}<w:color w:val="${cor}"/><w:sz w:val="${tam}"/><w:szCs w:val="${tam}"/></w:rPr><w:t xml:space="preserve">${escapeXml(texto)}</w:t></w:r>`;
+  const titulo = a => (a.titulo || a.nomeArquivo || '').trim() || 'Anexo';
+
+  // Capa
+  let saida = `<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before="4200" w:after="240"/><w:jc w:val="center"/></w:pPr>${runTxt('ANEXOS', '3A3A3A', 56, true)}</w:p>`;
+  saida += `<w:p><w:pPr><w:spacing w:after="480"/><w:jc w:val="center"/></w:pPr>${runTxt('Documentos complementares desta proposta', '7A6F66', 22, false)}</w:p>`;
+  anexosProposta.forEach((a, i) => {
+    saida += `<w:p><w:pPr><w:spacing w:after="120"/><w:jc w:val="center"/></w:pPr>${runTxt(`Anexo ${romano(i + 1)} — `, 'D65A1F', 24, true)}${runTxt(titulo(a), '3A3A3A', 24, false)}</w:p>`;
+  });
+
+  for (let i = 0; i < anexosProposta.length; i++){
+    const a = anexosProposta[i];
+    log(`Inserindo Anexo ${romano(i + 1)} (${titulo(a)})...`);
+    let paginas;
+    try{ paginas = await paginasDoAnexo(a); }
+    catch(err){ log(`Aviso: não consegui ler o Anexo ${romano(i + 1)} "${titulo(a)}" (${err.message}) — ficou fora do documento.`); continue; }
+    // Título do anexo no mesmo visual dos títulos da proposta (número laranja, texto escuro)
+    saida += `<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before="0" w:after="200"/></w:pPr>${runTxt(`Anexo ${romano(i + 1)} — `, 'D65A1F', 28, true)}${runTxt(titulo(a), '3A3A3A', 28, true)}</w:p>`;
+    paginas.forEach((p, n) => {
+      const limH = n === 0 ? alturaMaxComTitulo : alturaMax;
+      const k = Math.min(larguraMax / p.w, limH / p.h);
+      const cx = Math.round(p.w * k), cy = Math.round(p.h * k);
+      const mediaName = `anexo_${refs.mediaCounterRef.value++}.jpg`;
+      zip.file(`word/media/${mediaName}`, p.blob);
+      const relId = `rIdGen${refs.relCounterRef.value++}`;
+      rels = rels.replace('</Relationships>', `<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${mediaName}"/></Relationships>`);
+      const docPrId = refs.docPrIdRef.value++;
+      saida += `<w:p><w:pPr>${n === 0 ? '' : '<w:pageBreakBefore/>'}<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>` +
+        `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>` +
+        `<wp:docPr id="${docPrId}" name="Anexo ${docPrId}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr>` +
+        `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">` +
+        `<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="Anexo ${docPrId}"/><pic:cNvPicPr/></pic:nvPicPr>` +
+        `<pic:blipFill><a:blip r:embed="${relId}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+        `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+    });
+  }
+  zip.file('word/_rels/document.xml.rels', rels);
+  zip.file('[Content_Types].xml', ct);
+  return xml.slice(0, posSect) + saida + xml.slice(posSect);
+}
+
 // ---------- Etapas: uma parte da proposta por vez ----------
 // Início (abrir/criar) → 1 Cliente → 2 Valores → 3 Produtos → 4 Gerar. Configurações (modelos,
 // planilha do catálogo, banco de imagens) fica à parte: é feito uma vez e vale para a equipe.
@@ -3861,7 +4102,12 @@ function renderResumoGerar(s){
       <span class="ic">${s[e].ok ? '✅' : '⚠️'}</span>
       <span class="tx"><b>${rotulo}</b> — ${escapeHtmlLocal(s[e].texto)}</span>
       <button class="btn-ghost irParaEtapaBtn" data-etapa="${e}">${s[e].ok ? 'Revisar' : 'Corrigir'}</button>
-    </div>`).join('') + `<div class="hint" style="margin-top:8px;">Tudo ✅? Pré-visualize o documento para conferir e baixe o .docx. Os itens ⚠️ não impedem gerar, mas a proposta sai incompleta.</div>`;
+    </div>`).join('') + (anexosProposta.length ? `
+    <div class="resumo-item ok">
+      <span class="ic">📎</span>
+      <span class="tx"><b>Anexos</b> — saem depois da última página: ${anexosProposta.map((a, i) => `Anexo ${romano(i + 1)} — ${escapeHtmlLocal(a.titulo || a.nomeArquivo)}`).join(' · ')}</span>
+      <button class="btn-ghost irParaEtapaBtn" data-etapa="valores">Revisar</button>
+    </div>` : '') + `<div class="hint" style="margin-top:8px;">Tudo ✅? Pré-visualize o documento para conferir e baixe o .docx. Os itens ⚠️ não impedem gerar, mas a proposta sai incompleta.</div>`;
   document.querySelectorAll('#resumoGerar .irParaEtapaBtn').forEach(b => b.addEventListener('click', () => irEtapa(b.dataset.etapa)));
 }
 function irEtapa(nome){
