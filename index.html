@@ -241,7 +241,7 @@
     </div>
     <div class="anexos-box">
       <div style="font-weight:bold;font-size:13px;">📎 Anexos — propostas de fornecedores (faturamento direto)</div>
-      <div class="hint">Saem no fim do documento, depois da última página da proposta: uma capa <b>ANEXOS</b> e, em seguida, cada arquivo com o título <b>"Anexo I — …"</b> e todas as páginas dele. Aceita PDF (todas as páginas) e imagem (JPG/PNG). Ficam salvos junto com esta proposta.</div>
+      <div class="hint">Saem no fim do documento, depois da última página da proposta: uma capa <b>ANEXOS</b> e, em seguida, todas as páginas de cada arquivo ocupando a folha inteira (o branco em volta do PDF é recortado e página deitada é girada, para ficar legível). Aceita PDF (todas as páginas) e imagem (JPG/PNG). Ficam salvos junto com esta proposta.</div>
       <div class="banco-drop" id="anexosDrop" style="margin-top:8px;padding:12px;">
         <div><b>Arraste os PDFs ou imagens para cá</b></div>
         <label class="btn-ghost">📎 Escolher arquivos<input type="file" id="anexosInput" multiple accept=".pdf,application/pdf,image/*" style="display:none;"></label>
@@ -3937,14 +3937,58 @@ document.getElementById('anexosInput').addEventListener('change', async e => {
   zona.addEventListener('drop', async e => { e.preventDefault(); adicionarAnexos(await arquivosDoArraste(e.dataTransfer)); });
 })();
 
+// Recorta a margem branca de uma página renderizada (o PDF do fornecedor já traz 2–3 cm de branco
+// em volta) e, se o conteúdo for deitado, gira 90° para ocupar a folha em pé. Devolve {blob, w, h}.
+async function prepararPaginaAnexo(canvasOrigem){
+  const W = canvasOrigem.width, H = canvasOrigem.height;
+  const dados = canvasOrigem.getContext('2d').getImageData(0, 0, W, H).data;
+  const escuro = (x, y) => { const i = (y * W + x) * 4; return dados[i] < 235 || dados[i+1] < 235 || dados[i+2] < 235; };
+  let top = 0, bot = H - 1, esq = 0, dir = W - 1;
+  const linhaVazia = y => { for (let x = 0; x < W; x += 2) if (escuro(x, y)) return false; return true; };
+  const colunaVazia = x => { for (let y = top; y <= bot; y += 2) if (escuro(x, y)) return false; return true; };
+  while (top < bot && linhaVazia(top)) top++;
+  while (bot > top && linhaVazia(bot)) bot--;
+  while (esq < dir && colunaVazia(esq)) esq++;
+  while (dir > esq && colunaVazia(dir)) dir--;
+  if (bot - top < 10 || dir - esq < 10){ top = 0; bot = H - 1; esq = 0; dir = W - 1; } // página em branco: não recorta
+  // Tira a MARGEM da página, não o espaço vazio do conteúdo: corta dos dois lados opostos o menor
+  // dos dois brancos. Assim uma página com pouco texto não é esticada e a letra fica do mesmo
+  // tamanho de uma página para outra. Deixa um respiro de ~1,5%.
+  const pad = Math.round(Math.max(W, H) * 0.015);
+  const cortaX = Math.max(0, Math.min(esq, W - 1 - dir) - pad);
+  const cortaY = Math.max(0, Math.min(top, H - 1 - bot) - pad);
+  esq = cortaX; dir = W - 1 - cortaX; top = cortaY; bot = H - 1 - cortaY;
+  const cw = dir - esq + 1, ch = bot - top + 1;
+  // deitada = a página do PDF é paisagem (pela página original, não pelo recorte)
+  const deitada = W > H * 1.15;
+  const c = document.createElement('canvas');
+  c.width = deitada ? ch : cw; c.height = deitada ? cw : ch;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  if (deitada){
+    // gira 90° no sentido anti-horário: o topo da página deitada fica do lado esquerdo da folha
+    ctx.translate(0, c.height);
+    ctx.rotate(-Math.PI / 2);
+  }
+  ctx.drawImage(canvasOrigem, esq, top, cw, ch, 0, 0, cw, ch);
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+  return {blob, w: c.width, h: c.height};
+}
+
 // Páginas de um anexo como imagens JPEG ({blob, w, h}), prontas para o .docx.
 async function paginasDoAnexo(a){
   const reg = await storageGet('anexo:' + a.id);
   if (!reg || !reg.base64) throw new Error('arquivo não encontrado no banco');
   const blob = base64ParaBlob(reg.base64);
   if (a.tipo !== 'pdf'){
-    const { blob: jpg, srcRatio } = await redimensionarImagem(blob, 2000, 0.85);
-    return [{blob: jpg, w: srcRatio, h: 1}];
+    const img = await new Promise((ok, erro) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => erro(new Error('imagem inválida')); im.src = URL.createObjectURL(blob); });
+    const k = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return [await prepararPaginaAnexo(c)];
   }
   const pdfjs = await carregarPdfJs();
   const doc = await pdfjs.getDocument({data: new Uint8Array(await blob.arrayBuffer())}).promise;
@@ -3953,16 +3997,16 @@ async function paginasDoAnexo(a){
     for (let n = 1; n <= doc.numPages; n++){
       const pagina = await doc.getPage(n);
       const base = pagina.getViewport({scale: 1});
-      // ~1600px no lado maior: nítido impresso em A4 (~190 dpi) sem pesar demais o .docx
-      const escala = Math.min(1600 / Math.max(base.width, base.height), 4);
+      // ~2200px no lado maior antes do recorte: depois de ampliado para a folha inteira continua
+      // nítido na impressão (~230 dpi em A4), sem pesar demais o .docx
+      const escala = Math.min(2200 / Math.max(base.width, base.height), 5);
       const vp = pagina.getViewport({scale: escala});
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
       await pagina.render({canvasContext: ctx, viewport: vp}).promise;
-      const jpg = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.82));
-      paginas.push({blob: jpg, w: canvas.width, h: canvas.height});
+      paginas.push(await prepararPaginaAnexo(canvas));
       pagina.cleanup();
       await new Promise(r => setTimeout(r, 0));
     }
@@ -3972,21 +4016,44 @@ async function paginasDoAnexo(a){
   return paginas;
 }
 
-// Insere capa + anexos no fim do corpo do documento (antes do último sectPr, que é o da seção final).
+// Insere os anexos no fim do documento, numa SEÇÃO PRÓPRIA do Word: sem margem em cima e nos lados
+// (as páginas do fornecedor ocupam a folha inteira), mantendo a margem de baixo e o rodapé do
+// modelo (empresa + número da página). A proposta antes dela não muda nada.
+//   capa "ANEXOS" (com a lista) → [folha "ANEXO I — título", só quando há mais de um anexo] → páginas
 async function inserirAnexosNoDocumento(zip, xml, refs){
   if (!anexosProposta.length) return xml;
   const posSect = xml.lastIndexOf('<w:sectPr');
-  if (posSect === -1){ log('Aviso: não achei o fim do documento no modelo — anexos não inseridos.'); return xml; }
-  const sect = xml.slice(posSect);
-  const num = (re, padrao) => { const m = re.exec(sect); return m ? parseInt(m[1], 10) : padrao; };
+  const fimSect = xml.indexOf('</w:sectPr>', posSect);
+  if (posSect === -1 || fimSect === -1){ log('Aviso: não achei o fim do documento no modelo — anexos não inseridos.'); return xml; }
+  const sectOriginal = xml.slice(posSect, fimSect + '</w:sectPr>'.length);
+  const num = (re, padrao) => { const m = re.exec(sectOriginal); return m ? parseInt(m[1], 10) : padrao; };
   const pgW = num(/<w:pgSz[^>]*w:w="(\d+)"/, 11906), pgH = num(/<w:pgSz[^>]*w:h="(\d+)"/, 16838);
-  const mT = num(/<w:pgMar[^>]*w:top="(\d+)"/, 1000), mB = num(/<w:pgMar[^>]*w:bottom="(\d+)"/, 1000);
-  const mL = num(/<w:pgMar[^>]*w:left="(\d+)"/, 1100), mR = num(/<w:pgMar[^>]*w:right="(\d+)"/, 1100);
+  const mB = num(/<w:pgMar[^>]*w:bottom="(\d+)"/, 1000);
   const TW = 635; // EMU por twip
-  const larguraMax = (pgW - mL - mR) * TW;
-  // folga para rodapé e para a linha do parágrafo: a imagem nunca empurra uma página em branco
-  const alturaMax = (pgH - mT - mB - 1000) * TW;
-  const alturaMaxComTitulo = alturaMax - 900 * TW;
+  const larguraMax = pgW * TW;
+  // altura útil = folha − margem de baixo (rodapé) − uma folguinha para a imagem nunca empurrar página
+  const alturaMax = (pgH - mB - 160) * TW;
+
+  // Seção dos anexos: a mesma do modelo (rodapé, tamanho), só com as margens de cima/lados zeradas.
+  const sectAnexos = sectOriginal.replace(/<w:pgMar\b[^>]*\/>/, m => m
+    .replace(/w:top="\d+"/, 'w:top="0"').replace(/w:left="\d+"/, 'w:left="0"')
+    .replace(/w:right="\d+"/, 'w:right="0"').replace(/w:header="\d+"/, 'w:header="0"'));
+
+  // Fecha a seção da proposta com as configurações originais: o sectPr vai no último parágrafo
+  // dela (sem criar parágrafo novo, para não arriscar uma página em branco).
+  let antes = xml.slice(0, posSect);
+  const depois = xml.slice(fimSect + '</w:sectPr>'.length);
+  const iniP = Math.max(antes.lastIndexOf('<w:p>'), antes.lastIndexOf('<w:p '));
+  const par = iniP === -1 ? '' : antes.slice(iniP);
+  // só usa o último parágrafo se ele for simples (sem caixa de texto/tabela dentro)
+  if (/<\/w:p>\s*$/.test(antes) && par && !/txbxContent|<w:tbl[ >]|<w:p[ >][\s\S]*<w:p[ >]/.test(par)){
+    const novoPar = par.includes('</w:pPr>')
+      ? par.replace('</w:pPr>', sectOriginal + '</w:pPr>')
+      : par.replace(/^<w:p( [^>]*)?>/, m => m + '<w:pPr>' + sectOriginal + '</w:pPr>');
+    antes = antes.slice(0, iniP) + novoPar;
+  } else {
+    antes += `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr>${sectOriginal}</w:pPr></w:p>`;
+  }
 
   let rels = await zip.file('word/_rels/document.xml.rels').async('string');
   let ct = await zip.file('[Content_Types].xml').async('string');
@@ -3995,13 +4062,19 @@ async function inserirAnexosNoDocumento(zip, xml, refs){
   const runTxt = (texto, cor, tam, negrito) =>
     `<w:r><w:rPr>${negrito ? '<w:b/><w:bCs/>' : ''}<w:color w:val="${cor}"/><w:sz w:val="${tam}"/><w:szCs w:val="${tam}"/></w:rPr><w:t xml:space="preserve">${escapeXml(texto)}</w:t></w:r>`;
   const titulo = a => (a.titulo || a.nomeArquivo || '').trim() || 'Anexo';
+  const centro = '<w:jc w:val="center"/>';
+  const varios = anexosProposta.length > 1;
 
-  // Capa
-  let saida = `<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before="4200" w:after="240"/><w:jc w:val="center"/></w:pPr>${runTxt('ANEXOS', '3A3A3A', 56, true)}</w:p>`;
-  saida += `<w:p><w:pPr><w:spacing w:after="480"/><w:jc w:val="center"/></w:pPr>${runTxt('Documentos complementares desta proposta', '7A6F66', 22, false)}</w:p>`;
-  anexosProposta.forEach((a, i) => {
-    saida += `<w:p><w:pPr><w:spacing w:after="120"/><w:jc w:val="center"/></w:pPr>${runTxt(`Anexo ${romano(i + 1)} — `, 'D65A1F', 24, true)}${runTxt(titulo(a), '3A3A3A', 24, false)}</w:p>`;
-  });
+  // Capa (a seção nova já começa em página nova)
+  let saida = `<w:p><w:pPr><w:spacing w:before="5200" w:after="240"/>${centro}</w:pPr>${runTxt(varios ? 'ANEXOS' : 'ANEXO I', '3A3A3A', 56, true)}</w:p>`;
+  if (varios){
+    saida += `<w:p><w:pPr><w:spacing w:after="480"/>${centro}</w:pPr>${runTxt('Documentos complementares desta proposta', '7A6F66', 22, false)}</w:p>`;
+    anexosProposta.forEach((a, i) => {
+      saida += `<w:p><w:pPr><w:spacing w:after="120"/>${centro}</w:pPr>${runTxt(`Anexo ${romano(i + 1)} — `, 'D65A1F', 24, true)}${runTxt(titulo(a), '3A3A3A', 24, false)}</w:p>`;
+    });
+  } else {
+    saida += `<w:p><w:pPr><w:spacing w:after="120"/>${centro}</w:pPr>${runTxt(titulo(anexosProposta[0]), '3A3A3A', 28, false)}</w:p>`;
+  }
 
   for (let i = 0; i < anexosProposta.length; i++){
     const a = anexosProposta[i];
@@ -4009,18 +4082,19 @@ async function inserirAnexosNoDocumento(zip, xml, refs){
     let paginas;
     try{ paginas = await paginasDoAnexo(a); }
     catch(err){ log(`Aviso: não consegui ler o Anexo ${romano(i + 1)} "${titulo(a)}" (${err.message}) — ficou fora do documento.`); continue; }
-    // Título do anexo no mesmo visual dos títulos da proposta (número laranja, texto escuro)
-    saida += `<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before="0" w:after="200"/></w:pPr>${runTxt(`Anexo ${romano(i + 1)} — `, 'D65A1F', 28, true)}${runTxt(titulo(a), '3A3A3A', 28, true)}</w:p>`;
-    paginas.forEach((p, n) => {
-      const limH = n === 0 ? alturaMaxComTitulo : alturaMax;
-      const k = Math.min(larguraMax / p.w, limH / p.h);
+    if (varios){
+      saida += `<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before="5200" w:after="240"/>${centro}</w:pPr>${runTxt(`ANEXO ${romano(i + 1)}`, 'D65A1F', 56, true)}</w:p>`;
+      saida += `<w:p><w:pPr><w:spacing w:after="120"/>${centro}</w:pPr>${runTxt(titulo(a), '3A3A3A', 28, false)}</w:p>`;
+    }
+    paginas.forEach(p => {
+      const k = Math.min(larguraMax / p.w, alturaMax / p.h);
       const cx = Math.round(p.w * k), cy = Math.round(p.h * k);
       const mediaName = `anexo_${refs.mediaCounterRef.value++}.jpg`;
       zip.file(`word/media/${mediaName}`, p.blob);
       const relId = `rIdGen${refs.relCounterRef.value++}`;
       rels = rels.replace('</Relationships>', `<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${mediaName}"/></Relationships>`);
       const docPrId = refs.docPrIdRef.value++;
-      saida += `<w:p><w:pPr>${n === 0 ? '' : '<w:pageBreakBefore/>'}<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>` +
+      saida += `<w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>${centro}</w:pPr>` +
         `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>` +
         `<wp:docPr id="${docPrId}" name="Anexo ${docPrId}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr>` +
         `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">` +
@@ -4031,7 +4105,7 @@ async function inserirAnexosNoDocumento(zip, xml, refs){
   }
   zip.file('word/_rels/document.xml.rels', rels);
   zip.file('[Content_Types].xml', ct);
-  return xml.slice(0, posSect) + saida + xml.slice(posSect);
+  return antes + saida + sectAnexos + depois;
 }
 
 // ---------- Etapas: uma parte da proposta por vez ----------

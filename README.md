@@ -73,7 +73,7 @@ A barra do topo mostra ✓ nas etapas prontas e ⚠️ no que falta (ex.: produt
 
 Na etapa **2 · Valores**, a área **📎 Anexos** recebe PDFs e imagens (JPG/PNG), por exemplo a proposta do fornecedor de um bloco de faturamento direto. Cada anexo tem um título editável e pode mudar de ordem.
 
-No .docx gerado, depois da última página da proposta, entra uma capa **ANEXOS** com a lista e, em seguida, cada anexo começando em página nova com o título **"Anexo I — …"** e todas as páginas dele (PDF convertido em imagem pelo PDF.js, ~190 dpi em A4). Os arquivos ficam no banco do servidor (chave `anexo:{id}`), salvos com a proposta, e são apagados junto quando a proposta é excluída. Limite: 25 MB por arquivo.
+No .docx gerado, depois da última página da proposta, os anexos entram numa **seção própria do Word sem margem em cima e nos lados** (a margem de baixo e o rodapé com a página continuam). Vem uma capa **ANEXOS** com a lista; com mais de um anexo, cada um ganha uma folha de abertura "ANEXO I — título"; depois, cada página do arquivo ocupa a folha inteira. O app recorta a margem branca do próprio PDF (o mesmo tanto dos lados opostos, para não esticar página com pouco texto) e gira página deitada para ficar em pé. PDF convertido em imagem pelo PDF.js (~230 dpi em A4). Os arquivos ficam no banco do servidor (chave `anexo:{id}`), salvos com a proposta, e são apagados junto quando a proposta é excluída. Limite: 25 MB por arquivo.
 
 ## Custo, MKP e negociação (internos)
 
