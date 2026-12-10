@@ -4029,8 +4029,8 @@ function xmlImagemInline(relId, docPrId, cx, cy, recorte){
 
 // Insere os anexos no fim do documento, numa SEÇÃO PRÓPRIA do Word sem margem nenhuma e sem
 // rodapé: cada página do PDF ocupa a folha inteira. A proposta antes dela não muda nada.
-//   capa "ANEXOS" (só texto, lista dos anexos) → [folha de abertura de cada anexo,
-//   quando há mais de um] → páginas do fornecedor de ponta a ponta
+//   capa "ANEXOS" (só texto, lista dos anexos, na ordem e com quantas páginas cada um tem)
+//   → páginas do fornecedor de ponta a ponta, sem folha em branco entre um anexo e outro
 async function inserirAnexosNoDocumento(zip, xml, refs){
   if (!anexosProposta.length) return xml;
   const posSect = xml.lastIndexOf('<w:sectPr');
@@ -4101,7 +4101,7 @@ async function inserirAnexosNoDocumento(zip, xml, refs){
 
   // ---- capa ----
   let saida = '';
-  saida += paragrafo(run('ANEXOS', {cor: LARANJA, tam: 56, negrito: true, espaco: 40}), {antes: 3600, depois: 80});
+  saida += paragrafo(run('ANEXOS', {cor: LARANJA, tam: 56, negrito: true, espaco: 40}), {antes: 1000, depois: 80});
   const subt = [numProposta ? `Proposta nº ${numProposta}` : '', cliente].filter(Boolean).join('  ·  ');
   saida += paragrafo(run(subt || 'Documentos complementares', {cor: CINZA, tam: 22}), {depois: 360, borda: true});
   saida += paragrafo(run('Documentos complementares a esta proposta, fornecidos pelos respectivos fabricantes e fornecedores e reproduzidos na íntegra nas páginas a seguir.', {cor: CINZA, tam: 20, italico: true}), {depois: 360});
@@ -4115,15 +4115,9 @@ async function inserirAnexosNoDocumento(zip, xml, refs){
     `</w:tbl>`;
   saida += paragrafo('', {}); // a tabela precisa de um parágrafo depois dela
 
-  // ---- cada anexo: folha de abertura (se houver mais de um) e as páginas de ponta a ponta ----
-  const varios = lidos.length > 1;
+  // ---- cada anexo: as páginas de ponta a ponta, uma por folha (a capa já lista a ordem) ----
   lidos.forEach((l, i) => {
     log(`Inserindo Anexo ${romano(i + 1)} (${titulo(l.a)}) — ${nPag(l.paginas.length)}...`);
-    if (varios){
-      saida += paragrafo(run(`ANEXO ${romano(i + 1)}`, {cor: LARANJA, tam: 56, negrito: true, espaco: 40}), {antes: 5200, depois: 80, quebra: true});
-      saida += paragrafo(run(titulo(l.a), {tam: 32, negrito: true}), {depois: 360, borda: true});
-      saida += paragrafo(run(`${nPag(l.paginas.length)} · documento do fornecedor reproduzido na íntegra a seguir`, {cor: CINZA, tam: 20, italico: true}), {});
-    }
     l.paginas.forEach(p => {
       const k = Math.min(larguraPag / p.w, alturaPag / p.h);
       const cx = Math.round(p.w * k), cy = Math.round(p.h * k);
