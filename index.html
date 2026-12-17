@@ -2406,7 +2406,8 @@ function extrairMoldeTabelaValoresComercialNovo(xml){
 
   // Tabela de resumo "2.2 Valores": localizada pelo rótulo fixo "Valor total do sistema" (único
   // no documento), com as outras 3 linhas em posição fixa ao redor dela (Bloco 1, [Bloco 2], total, extenso).
-  const idxTotalGeral = rows.findIndex(r => r.xml.indexOf('Valor total do sistema') !== -1);
+  // 'Valor total do sistema' (comercial) ou 'Valor total dos serviços' (manutenção)
+  const idxTotalGeral = rows.findIndex(r => /Valor total do(s serviços| sistema)/.test(r.xml));
   if (idxTotalGeral < 1 || idxTotalGeral+1 >= rows.length) return null;
   const rowTotalGeral = rows[idxTotalGeral];
   const rowExtenso = rows[idxTotalGeral+1];
@@ -3449,7 +3450,10 @@ async function construirBlobProposta(){
     log('Aviso: nenhuma linha da PCC preenchida — a tabela de valores ficará com o placeholder.');
   } else {
     const blocosPcc = agruparBlocosPcc(linhasPcc);
-    xml = ehComercial ? preencherValoresComercialNovo(xml, blocosPcc) : preencherBlocosPcc(xml, blocosPcc, TOKENS_PCC_MANUTENCAO);
+    // Pelo conteúdo do modelo, não pelo tipo: o modelo de manutenção novo usa a mesma seção de
+    // valores em blocos do comercial; um modelo antigo (tokens [MATERIAL / SERVIÇO]...) segue o caminho antigo.
+    const modeloValoresEmBlocos = xml.indexOf(TOKEN_MATERIAL_COMERCIAL_NOVO) !== -1;
+    xml = modeloValoresEmBlocos ? preencherValoresComercialNovo(xml, blocosPcc) : preencherBlocosPcc(xml, blocosPcc, TOKENS_PCC_MANUTENCAO);
   }
   xml = preencherNotaValores(xml, document.getElementById('fNotaValores').value);
 
